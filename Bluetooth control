@@ -1,0 +1,160 @@
+//week 3 task 4
+
+// Create software serial object to communicate with HC-05
+
+const int enA = 3;
+const int in1 = 2;
+const int in2 = A3;
+const int in3 = A2;
+const int in4 = A1;
+const int enB = 11;
+
+
+void setup() {
+    pinMode(enA, OUTPUT);
+    pinMode(in1, OUTPUT);
+    pinMode(in2, OUTPUT);
+    pinMode(in3, OUTPUT);
+    pinMode(in4, OUTPUT);
+    pinMode(enB, OUTPUT);
+
+    Serial.begin(9600); 
+}
+
+void loop() {
+    char command = Serial.read(); // Read command from serial
+
+    switch(command) {
+        case 'F':   // Move forward
+            forward();
+            break;
+
+        case 'B':   // Move backward
+            backward();
+            break;
+
+        case 'R':   // Turn right
+            turnRight();
+            break;
+
+        case 'L':   // Turn left
+            turnLeft();
+            break;
+
+        case 'S':   // Stop all motors
+            stop();
+            break;
+        
+        case 'G':   // Forward left
+            forwardLeft();
+            break;
+
+        case 'H':   // Forward right
+            forwardRight();
+            break;
+
+        case 'I':   // Backward left
+            backwardLeft();
+            break;
+
+        case 'J':   // Backward right
+            backwardRight();
+            break;
+    }
+}
+
+// Move Backward Functions
+void backward() {
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, HIGH);
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, HIGH);
+
+  analogWrite(enA, 250);
+  analogWrite(enB, 250);
+}
+
+// Move Forward Functions
+void forward() {
+  digitalWrite(in1, HIGH);
+  digitalWrite(in2, LOW);
+  digitalWrite(in3, HIGH);
+  digitalWrite(in4, LOW);
+
+  analogWrite(enA, 250);
+  analogWrite(enB, 250);
+}
+
+// Stop Functions
+void stop() {
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, LOW);
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, LOW);
+}
+
+// Turn Left Functions
+void turnLeft(){
+  digitalWrite(in1, HIGH);
+  digitalWrite(in2, LOW);
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, HIGH);
+
+  analogWrite(enA, 130);
+  analogWrite(enB, 130);
+}
+
+// Turn Right Functions
+void turnRight(){
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, HIGH);
+  digitalWrite(in3, HIGH);
+  digitalWrite(in4, LOW);
+
+  analogWrite(enA, 130);
+  analogWrite(enB, 130);
+}
+
+// Forward Right Functions
+void forwardRight() {
+  digitalWrite(in1, HIGH);
+  digitalWrite(in2, LOW);
+  digitalWrite(in3, HIGH);
+  digitalWrite(in4, LOW);
+
+  analogWrite(enA, 50);
+  analogWrite(enB, 250);
+}
+
+// Forward Left Functions
+void forwardLeft() {
+  digitalWrite(in1, HIGH);
+  digitalWrite(in2, LOW);
+  digitalWrite(in3, HIGH);
+  digitalWrite(in4, LOW);
+
+  analogWrite(enA, 250);
+  analogWrite(enB, 50);
+}
+
+// Backward Left Functions
+void backwardLeft() {
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, HIGH);
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, HIGH);
+
+  analogWrite(enB, 50);
+  analogWrite(enA, 250);
+}
+
+// Backward Right Functions
+void backwardRight() {
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, HIGH);
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, HIGH);
+
+  analogWrite(enB, 250);
+  analogWrite(enA, 50);
+}
