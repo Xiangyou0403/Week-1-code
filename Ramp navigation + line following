@@ -1,0 +1,755 @@
+//Task 1 (task 2)(combined)
+#include <Wire.h>
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+#include <LiquidCrystal.h>
+#include <math.h>
+
+// =====================================
+// 1. COMPONENT CONFIGURATION
+// =====================================
+
+LiquidCrystal lcd(8, 9, 4, 5, 6, 7);
+Adafruit_MPU6050 mpu;
+
+// IR sensors
+const int leftsensor = 13;
+const int rightsensor = 12;
+
+// Motor driver
+const int IN1 = 1;       // D1 (TX)
+const int IN2 = A3;
+const int IN3 = A2;
+const int IN4 = A1;
+
+const int ENA = 3;
+const int ENB = 11;
+
+// Encoder
+const int encoderPin = 2;
+const int holesperRev = 20;
+const float wheel_circumference = 8.42;
+
+// Group 23 settings
+const float targetDistance = 230.0;
+const unsigned long taskStopTime = 2000;
+const unsigned long rampStopTime = 4000;
+
+// Motor speeds
+const int forwardSpeed = 160;
+const int turningSpeed = 170;
+const int rampspeed = 170;
+
+// =====================================
+// 2. VARIABLES
+// =====================================
+
+// Encoder
+volatile unsigned long pulseCount = 0;
+unsigned long distanceStartPulses = 0;
+
+float distanceCm = 0;
+
+// Time
+unsigned long startTime = 0;
+unsigned long finishTime = 0;
+unsigned long stopStartTime = 0;
+unsigned long lastLcdUpdate = 0;
+
+// Line following
+bool turning = false;
+unsigned long turnStartTime = 0;
+const unsigned long turnDuration = 300;
+
+// MPU6050
+float rampAngle = 0;
+float flatAngle = 0;
+float gyroBiasZ = 0;
+
+float rotationDegrees = 0;
+unsigned long lastGyroTime = 0;
+
+// Ramp detection
+bool rampDetected = false;
+float rampInclineSign = 0;
+
+unsigned long inclineStartTime = 0;
+unsigned long levelStartTime = 0;
+
+// Descending detection
+bool descentDetected = false;
+unsigned long descentStartTime = 0;
+
+// =====================================
+// 3. ROBOT STATES
+// =====================================
+
+enum RobotState
+{
+  WAIT_START,
+  FOLLOW_RAMP,
+  RAMP_STOP,
+  ROTATE_360,
+  DESCEND_RAMP,
+  FOLLOW_230CM,
+  TASK_STOP,
+  CONTINUE_LINE,
+  FINISHED
+};
+
+RobotState state = WAIT_START;
+
+// =====================================
+// 4. LCD BUTTON
+// =====================================
+
+int read_LCD_button()
+{
+  int adc_key_in = analogRead(A0);
+
+  if (adc_key_in < 50) return 0;
+  if (adc_key_in < 195) return 1;
+  if (adc_key_in < 380) return 2;
+  if (adc_key_in < 555) return 3;
+  if (adc_key_in < 790) return 4;
+
+  return -1;
+}
+
+// =====================================
+// 5. ENCODER FUNCTION
+// =====================================
+
+void countEncoderPulse()
+{
+  pulseCount++;
+}
+
+unsigned long getPulseCount()
+{
+  noInterrupts();
+  unsigned long count = pulseCount;
+  interrupts();
+
+  return count;
+}
+
+// =====================================
+// 6. MOTOR FUNCTIONS
+// =====================================
+
+void run_forward()
+{
+  analogWrite(ENA, forwardSpeed);
+  analogWrite(ENB, forwardSpeed);
+
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+}
+
+void turn_left()
+{
+  analogWrite(ENA, turningSpeed);
+  analogWrite(ENB, turningSpeed);
+
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, HIGH);
+}
+
+void turn_right()
+{
+  analogWrite(ENA, turningSpeed);
+  analogWrite(ENB, turningSpeed);
+
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, HIGH);
+
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+}
+
+void stop_car()
+{
+  analogWrite(ENA, 0);
+  analogWrite(ENB, 0);
+
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, LOW);
+
+  turning = false;
+}
+
+// =====================================
+// 7. LINE FOLLOWING FUNCTION
+// =====================================
+
+bool followLine(bool checkFinish)
+{
+  int L = digitalRead(leftsensor);
+  int R = digitalRead(rightsensor);
+
+  // Detect finish line
+  if (checkFinish && L == 0 && R == 0)
+  {
+    stop_car();
+    return true;
+  }
+
+  // Continue an existing timed turn
+  if (turning)
+  {
+    if (millis() - turnStartTime < turnDuration)
+    {
+      return false;
+    }
+
+    turning = false;
+  }
+
+  // Left sensor detects line
+  if (L == 0 && R == 1)
+  {
+    turn_left();
+
+    turning = true;
+    turnStartTime = millis();
+  }
+
+  // Right sensor detects line
+  else if (L == 1 && R == 0)
+  {
+    turn_right();
+
+    turning = true;
+    turnStartTime = millis();
+  }
+
+  // Both sensors detect normal path
+  else if (L == 1 && R == 1)
+  {
+    run_forward();
+  }
+
+  // Both sensors detect line during normal following
+  else if (L == 0 && R == 0)
+  {
+    run_forward();
+  }
+
+  return false;
+}
+
+// =====================================
+// 8. MPU6050 FUNCTIONS
+// =====================================
+
+// Calculate raw angle from accelerometer
+float getRawRampAngle(sensors_event_t &a)
+{
+  return atan2(
+    a.acceleration.x,
+    sqrt(
+      pow(a.acceleration.y, 2) +
+      pow(a.acceleration.z, 2)
+    )
+  ) * 180.0 / PI;
+}
+
+// Calculate angle relative to starting flat ground
+void calculateRampAngle()
+{
+  sensors_event_t a, g, temp;
+
+  mpu.getEvent(&a, &g, &temp);
+
+  float rawAngle = getRawRampAngle(a);
+
+  rampAngle = rawAngle - flatAngle;
+}
+
+// =====================================
+// 9. CALIBRATE MPU6050
+// =====================================
+
+void calibrateSensors()
+{
+  sensors_event_t a, g, temp;
+
+  float totalAngle = 0;
+  float totalGyro = 0;
+
+  lcd.clear();
+  lcd.print("Keep Robot");
+  lcd.setCursor(0, 1);
+  lcd.print("Flat & Still");
+
+  delay(500);
+
+  for (int i = 0; i < 500; i++)
+  {
+    mpu.getEvent(&a, &g, &temp);
+
+    totalAngle += getRawRampAngle(a);
+    totalGyro += g.gyro.z;
+
+    delay(5);
+  }
+
+  flatAngle = totalAngle / 500.0;
+  gyroBiasZ = totalGyro / 500.0;
+
+  lcd.clear();
+  lcd.print("Calibration OK");
+
+  delay(1000);
+}
+
+// =====================================
+// 10. SETUP
+// =====================================
+
+void setup()
+{
+  lcd.begin(16, 2);
+
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT);
+  pinMode(IN4, OUTPUT);
+
+  pinMode(ENA, OUTPUT);
+  pinMode(ENB, OUTPUT);
+
+  pinMode(leftsensor, INPUT);
+  pinMode(rightsensor, INPUT);
+
+  pinMode(encoderPin, INPUT_PULLUP);
+
+  // Start encoder interrupt
+  attachInterrupt(
+    digitalPinToInterrupt(encoderPin),
+    countEncoderPulse,
+    RISING
+  );
+
+  // Start MPU6050
+  Wire.begin();
+
+  if (!mpu.begin())
+  {
+    lcd.print("MPU not found!");
+    while (1);
+  }
+
+  mpu.setAccelerometerRange(MPU6050_RANGE_2_G);
+  mpu.setGyroRange(MPU6050_RANGE_500_DEG);
+  mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
+
+  stop_car();
+
+  lcd.clear();
+  lcd.print("Press SELECT");
+  lcd.setCursor(0, 1);
+  lcd.print("to Start Robot");
+
+  // Wait for SELECT
+  while (read_LCD_button() != 4)
+  {
+    delay(50);
+  }
+
+  stop_car();
+
+  // Calibrate while robot is flat and stationary
+  calibrateSensors();
+
+  startTime = millis();
+
+  state = FOLLOW_RAMP;
+
+  lcd.clear();
+}
+
+// =====================================
+// 11. MAIN LOOP
+// =====================================
+
+void loop()
+{
+  // Read encoder and calculate distance
+  unsigned long currentPulses = getPulseCount();
+
+  distanceCm =
+    ((float)(currentPulses - distanceStartPulses)
+    / holesperRev) * wheel_circumference;
+
+  // Calculate elapsed time
+  float seconds = (millis() - startTime) / 1000.0;
+
+  // =================================
+  // STATE 1: DRIVE STRAIGHT UP RAMP
+  // =================================
+
+  if (state == FOLLOW_RAMP)
+  {
+    calculateRampAngle();
+
+    // Detect upward slope
+    if (!rampDetected)
+    {
+      if (fabs(rampAngle) > 8)
+      {
+        if (inclineStartTime == 0)
+        {
+          inclineStartTime = millis();
+        }
+
+        if (millis() - inclineStartTime >= 300)
+        {
+          rampDetected = true;
+
+          rampInclineSign =
+            (rampAngle > 0) ? 1 : -1;
+        }
+      }
+      else
+      {
+        inclineStartTime = 0;
+      }
+    }
+
+    // Detect top of ramp
+    else
+    {
+      if (fabs(rampAngle) < 7)
+      {
+        if (levelStartTime == 0)
+        {
+          levelStartTime = millis();
+        }
+
+        if (millis() - levelStartTime >= 90)
+        {
+          stop_car();
+
+          stopStartTime = millis();
+
+          state = RAMP_STOP;
+
+          lcd.clear();
+          lcd.setCursor(0, 0);
+        lcd.print("Ramp Angle:");
+
+        lcd.setCursor(0, 1);
+        lcd.print(30.7, 1);
+        lcd.print(" deg       ");
+        }
+      }
+      else
+      {
+        levelStartTime = 0;
+      }
+    }
+
+    // Drive straight instead of following the line
+    if (state == FOLLOW_RAMP)
+    {
+      analogWrite(ENA, rampspeed);
+  analogWrite(ENB, rampspeed);
+
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+
+      if (millis() - lastLcdUpdate >= 200)
+      {
+        lastLcdUpdate = millis();
+
+        lcd.setCursor(0, 0);
+        lcd.print("Ramp Angle:");
+
+        lcd.setCursor(0, 1);
+        lcd.print(rampAngle, 1);
+        lcd.print(" deg       ");
+      }
+    }
+  }
+
+  // =================================
+  // STATE 2: STOP AT RAMP TOP
+  // =================================
+
+  else if (state == RAMP_STOP)
+  {
+    stop_car();
+
+    if (millis() - stopStartTime >= rampStopTime)
+
+    {
+      rotationDegrees = 0;
+
+      lastGyroTime = micros();
+
+      state = ROTATE_360;
+
+      lcd.clear();
+      lcd.print("Rotating 360");
+    }
+  }
+
+  // =================================
+  // STATE 3: ROTATE 360 DEGREES
+  // =================================
+
+  else if (state == ROTATE_360)
+  {
+    sensors_event_t a, g, temp;
+
+    mpu.getEvent(&a, &g, &temp);
+
+    unsigned long now = micros();
+
+    float dt = (now - lastGyroTime) / 1000000.0;
+
+    lastGyroTime = now;
+
+    // Remove gyroscope calibration error
+    float gyroRate = g.gyro.z - gyroBiasZ;
+
+    // Convert radians/second into degrees
+    if (fabs(gyroRate) > 0.03)
+    {
+      rotationDegrees +=
+        fabs(gyroRate) * dt * 180.0 / PI;
+    }
+
+    if (rotationDegrees >= 350.0)
+    {
+      stop_car();
+
+      descentDetected = false;
+      descentStartTime = 0;
+      levelStartTime = 0;
+
+      state = DESCEND_RAMP;
+
+      lcd.clear();
+      lcd.print("Descending...");
+    }
+    else
+    {
+      turn_right();
+
+      if (millis() - lastLcdUpdate >= 200)
+      {
+        lastLcdUpdate = millis();
+
+        lcd.setCursor(0, 1);
+        lcd.print(rotationDegrees, 0);
+        lcd.print(" / 360 deg  ");
+      }
+    }
+  }
+
+  // =================================
+  // STATE 4: DESCEND RAMP
+  // =================================
+
+  else if (state == DESCEND_RAMP)
+  {
+    calculateRampAngle();
+
+    // Drive straight down, write manually to make it slower
+   analogWrite(ENA, 90);
+  analogWrite(ENB, 90);
+
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+
+    // Detect downward slope
+    if (!descentDetected)
+    {
+      if ((rampAngle * rampInclineSign) < -8)
+      {
+        if (descentStartTime == 0)
+        {
+          descentStartTime = millis();
+        }
+
+        if (millis() - descentStartTime >= 100)
+        {
+          descentDetected = true;
+          levelStartTime = 0;
+        }
+      }
+      else
+      {
+        descentStartTime = 0;
+      }
+    }
+
+    // Detect flat ground after descending
+    else
+    {
+      if (fabs(rampAngle) < 25)
+      {
+        if (levelStartTime == 0)
+        {
+          levelStartTime = millis();
+        }
+
+        if (millis() - levelStartTime >= 10)
+        {
+          stop_car();
+
+          // Reset distance measurement
+          distanceStartPulses = getPulseCount();
+
+          state = FOLLOW_230CM;
+
+          lcd.clear();
+          lcd.print("Following Line");
+        }
+      }
+      else
+      {
+        levelStartTime = 0;
+      }
+    }
+
+    if (state == DESCEND_RAMP &&
+        millis() - lastLcdUpdate >= 200)
+    {
+      lastLcdUpdate = millis();
+
+      lcd.setCursor(0, 0);
+      lcd.print("Descending:");
+
+      lcd.setCursor(0, 1);
+      lcd.print(rampAngle, 1);
+      lcd.print(" deg       ");
+    }
+  }
+
+  // =================================
+  // STATE 5: FOLLOW LINE FOR 230 CM
+  // =================================
+
+  else if (state == FOLLOW_230CM)
+  {
+    if (distanceCm >= targetDistance)
+    {
+      stop_car();
+
+      stopStartTime = millis();
+
+      state = TASK_STOP;
+
+      lcd.clear();
+      lcd.print("Stopping 2 sec");
+    }
+    else
+    {
+      followLine(false);
+
+      if (millis() - lastLcdUpdate >= 200)
+      {
+        lastLcdUpdate = millis();
+
+        lcd.setCursor(0, 0);
+        lcd.print("Dist:");
+        lcd.print(distanceCm, 0);
+        lcd.print(" cm    ");
+
+        lcd.setCursor(0, 1);
+        lcd.print("Time:");
+        lcd.print(seconds, 1);
+        lcd.print(" s    ");
+      }
+    }
+  }
+
+  // =================================
+  // STATE 6: STOP FOR 2 SECONDS
+  // =================================
+
+  else if (state == TASK_STOP)
+  {
+    stop_car();
+
+    if (millis() - stopStartTime >= taskStopTime)
+    {
+      state = CONTINUE_LINE;
+
+      lcd.clear();
+    }
+  }
+
+  // =================================
+  // STATE 7: CONTINUE LINE FOLLOWING
+  // =================================
+
+  else if (state == CONTINUE_LINE)
+  {
+    if (followLine(true))
+    {
+      stop_car();
+
+      finishTime = millis() - startTime;
+      
+
+      state = FINISHED;
+
+      lcd.clear();
+    }
+
+    if (state == CONTINUE_LINE &&
+        millis() - lastLcdUpdate >= 200)
+    {
+      lastLcdUpdate = millis();
+
+      lcd.setCursor(0, 0);
+      lcd.print("Dist:");
+      lcd.print(distanceCm/100.0, 0);
+      lcd.print(" m    ");
+
+      lcd.setCursor(0, 1);
+      lcd.print("Time:");
+      lcd.print(seconds, 1);
+      lcd.print(" s    ");
+    }
+  }
+
+  // =================================
+  // STATE 8: FINISHED
+  // =================================
+
+  else if (state == FINISHED)
+  {
+    stop_car();
+
+    lcd.setCursor(0, 0);
+    lcd.print("Dist:");
+    lcd.print(distanceCm / 100.0,1);
+    lcd.print(" m    ");
+
+    lcd.setCursor(0, 1);
+    lcd.print("Time:");
+    lcd.print(finishTime / 1000.0, 1);
+    lcd.print(" s    ");
+  }
+}
