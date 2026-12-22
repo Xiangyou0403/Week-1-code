@@ -65,6 +65,7 @@ const unsigned long turnDuration = 300;
 float rampAngle = 0;
 float flatAngle = 0;
 float gyroBiasZ = 0;
+float maxRampAngle = 0;
 
 float rotationDegrees = 0;
 unsigned long lastGyroTime = 0;
@@ -430,6 +431,8 @@ void loop()
     // Detect top of ramp
     else
     {
+     float climbAngle = rampAngle * rampInclineSign;
+     if (climbAngle > maxRampAngle) maxRampAngle = climbAngle;
       if (fabs(rampAngle) < 7)
       {
         if (levelStartTime == 0)
@@ -450,7 +453,7 @@ void loop()
         lcd.print("Ramp Angle:");
 
         lcd.setCursor(0, 1);
-        lcd.print(30.7, 1);
+        lcd.print(maxRampAngle, 1);
         lcd.print(" deg       ");
         }
       }
