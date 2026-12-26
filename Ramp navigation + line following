@@ -537,7 +537,7 @@ void loop()
         fabs(gyroRate) * dt * 180.0 / PI;
     }
 
-    if (rotationDegrees >= 350.0)
+    if (rotationDegrees >= 360.0)
     {
       stop_car();
 
